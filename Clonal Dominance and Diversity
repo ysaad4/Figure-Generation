@@ -1,0 +1,174 @@
+# Plot
+desired_order <- c(
+  "x",
+  "y",
+  "z"
+)
+
+result_ordered <- result[desired_order, desired_order]
+
+pheatmap(result_ordered,
+         color             = colorRampPalette(c("white", "#fee8c8", "#fc8d59", "#d7301f"))(100),
+         breaks            = seq(0, 1, length.out = 101),
+         display_numbers   = TRUE,
+         number_format     = "%.3f",
+         number_color      = "black",
+         fontsize_number   = 7,
+         cluster_rows      = FALSE,
+         cluster_cols      = FALSE,
+         border_color      = "white",
+         main              = "JSD Matrix\nx CD8 TCR Repertoires",
+         fontsize          = 10,
+         angle_col         = 45)
+
+
+library(tidyverse)
+library(ggplot2)
+
+df <- x
+
+# Define columns per cell type per timepoint (with corrected 14mo labels)
+x1 <- c("x")
+x2 <- c("x")
+y1 <- c("y")
+y2 <- c("y")
+z1 <- c("z")
+z2 <- c("z")  # mislabeled in data, actually CD8
+
+# Function to get top 20 clones for a given set of columns
+get_top20 <- function(data, cols, label) {
+  data %>%
+    mutate(clone = rownames(data),
+           freq = rowSums(across(all_of(cols)))) %>%
+    select(clone, freq) %>%
+    filter(freq > 0) %>%
+    arrange(desc(freq)) %>%
+    slice_head(n = 20) %>%
+    mutate(timepoint = label,
+           pct = freq / sum(freq))
+}
+
+x1 <- get_top20(df, pretx_CD4_cols, "Pre-Tx | CD4")
+x2 <- get_top20(df, pretx_CD8_cols, "Pre-Tx | CD8")
+y1   <- get_top20(df, mo6_CD4_cols,   "6mo | CD4")
+y2   <- get_top20(df, mo6_CD8_cols,   "6mo | CD8")
+z1  <- get_top20(df, mo14_CD4_cols,  "14mo | CD4")
+z2  <- get_top20(df, mo14_CD8_cols,  "14mo | CD8")
+
+all_data <- bind_rows(pretx_CD4, pretx_CD8, mo6_CD4, mo6_CD8, mo14_CD4, mo14_CD8) %>%
+  mutate(timepoint = factor(timepoint, levels = c(
+    "Pre-Tx | CD4", "Pre-Tx | CD8",
+    "6mo | CD4",    "6mo | CD8",
+    "14mo | CD4",   "14mo | CD8"
+  )),
+  clone = factor(clone, levels = unique(clone)))
+
+ggplot(all_data, aes(x = "", y = pct, fill = clone)) +
+  geom_col(width = 1, color = "white", linewidth = 0.3) +
+  coord_polar(theta = "y") +
+  facet_wrap(~ timepoint, ncol = 2) +
+  scale_fill_manual(values = colorRampPalette(
+    c("#E63946","#F4A261","#2A9D8F","#457B9D","#A8DADC",
+      "#6A4C93","#F77F00","#4CC9F0","#80B918","#D62828",
+      "#3A86FF","#FB5607","#8338EC","#06D6A0","#FFB703",
+      "#118AB2","#EF476F","#073B4C","#B5838D","#6D6875")
+  )(length(unique(all_data$clone)))) +
+  labs(title = "Top 20 Clones – X Subject 5",
+       fill = "Clone", x = NULL, y = NULL) +
+  theme_void() +
+  theme(
+    legend.position = "right",
+    legend.text = element_text(size = 7),
+    legend.key.size = unit(0.4, "cm"),
+    strip.text = element_text(face = "bold", size = 11),
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 14)
+  )
+
+
+library(tidyverse)
+library(pheatmap)
+
+# ── Helper ────────────────────────────────────────────────────────────────────
+get_top20 <- function(df, col) {
+  df %>%
+    select(cdr3 = `Amino Acid`, count = all_of(col)) %>%
+    filter(!is.na(count), count > 0, !is.na(cdr3)) %>%
+    mutate(freq = count / sum(count)) %>%
+    slice_max(freq, n = 20) %>%
+    arrange(desc(freq))
+}
+
+# ── X samples ──────────────────────────────────────────────────────────────
+# Note: no 14mo CD8 column exists; X_14m_CD4 appears to be a mislabeled
+# duplicate of the CD4 14mo sample — using X_14mo_CD4_unstim as canonical
+X_samples <- list(
+  list(timepoint = "Pre-Tx", cell = "CD4", col = "X_preTx_unstim_CD4"),
+  list(timepoint = "Pre-Tx", cell = "CD8", col = "X_preTx_unstim_CD8"),
+  list(timepoint = "6mo",    cell = "CD4", col = "X_6mo_CD4"),
+  list(timepoint = "6mo",    cell = "CD8", col = "X_6mo_CD8"),
+  list(timepoint = "14mo",   cell = "CD4", col = "X_14mo_CD4_unstim"),
+  list(timepoint = "14mo",   cell = "CD8", col = "X_14m_CD4")  # mislabeled, actually CD8
+)
+
+# ── Build frequency matrix ────────────────────────────────────────────────────
+make_heatmap_matrix <- function(cell_type) {
+  
+  tp_order   <- c("Pre-Tx", "6mo", "14mo")
+  samples_ct <- X_samples[map_lgl(X_samples, ~ .x$cell == cell_type)]
+  
+  top20_list <- map(samples_ct, function(s) {
+    get_top20(X_Combined_Rearrangements_CL_RES, s$col) %>%
+      mutate(timepoint = s$timepoint)
+  })
+  
+  all_cdr3s <- map(top20_list, ~ .x$cdr3) %>% reduce(union)
+  
+  freq_matrix <- map_dfc(samples_ct, function(s) {
+    df_tp <- X_Combined_Rearrangements_CL_RES %>%
+      select(cdr3 = `Amino Acid`, count = all_of(s$col)) %>%
+      filter(!is.na(count), count > 0, !is.na(cdr3)) %>%
+      mutate(freq = count / sum(count))
+    
+    tibble(cdr3 = all_cdr3s) %>%
+      left_join(df_tp, by = "cdr3") %>%
+      mutate(freq = replace_na(freq, 0)) %>%
+      pull(freq)
+  }) %>%
+    as.matrix()
+  
+  rownames(freq_matrix) <- all_cdr3s
+  colnames(freq_matrix) <- map_chr(samples_ct, ~ .x$timepoint)
+  
+  freq_matrix[, tp_order[tp_order %in% colnames(freq_matrix)], drop = FALSE]
+}
+
+mat_cd4 <- make_heatmap_matrix("CD4")
+mat_cd8 <- make_heatmap_matrix("CD8")
+
+# ── Plot ──────────────────────────────────────────────────────────────────────
+pheatmap(
+  mat_cd4,
+  main          = "X CD4 — Top 20 Clones by Timepoint",
+  color         = colorRampPalette(c("#F7F7F7", "#2A9D8F", "#264653"))(100),
+  cluster_cols  = FALSE,
+  cluster_rows  = TRUE,
+  show_rownames = TRUE,
+  fontsize_row  = 7,
+  fontsize_col  = 10,
+  border_color  = NA,
+  angle_col     = 45
+)
+
+# CD8 only has Pre-Tx and 6mo — no 14mo CD8 available
+pheatmap(
+  mat_cd8,
+  main          = "X CD8 — Top 20 Clones by Timepoint (Pre-Tx & 6mo only)",
+  color         = colorRampPalette(c("#F7F7F7", "#2A9D8F", "#264653"))(100),
+  cluster_cols  = FALSE,
+  cluster_rows  = TRUE,
+  show_rownames = TRUE,
+  fontsize_row  = 7,
+  fontsize_col  = 10,
+  border_color  = NA,
+  angle_col     = 45
+)
